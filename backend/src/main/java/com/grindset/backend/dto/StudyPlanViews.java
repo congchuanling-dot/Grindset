@@ -93,6 +93,7 @@ public final class StudyPlanViews {
             String title,
             String domain,
             Integer difficulty,
+            String kpName,
             String dimension,
             String dimensionLabel,
             boolean done,

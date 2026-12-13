@@ -189,12 +189,14 @@ public class StudyPlanService {
             List<StudyPlanViews.OutlineDay> outline = validOutline(request.outline(), properties.getTopicMaxDays())
                     ? request.outline()
                     : llmService.outline(topic,
-                    clamp(request.days(), 1, properties.getTopicMaxDays(), 5), minutes, userId);            Map<Integer, List<StudyPlanLlmService.GeneratedDraft>> aiQuestions =
-                    llmService.questions(topic, outline, userId);
-            Map<Integer, String> references = planner.references(topic, outline);
+                    clamp(request.days(), 1, properties.getTopicMaxDays(), 5), minutes, userId);            Map<Integer, String> references = planner.references(topic, outline);
             Map<Integer, StudyPlanViews.Lesson> lessons =
                     llmService.lessons(topic, outline, references, userId);
-            StudyPlanPlanner.Draft draft = planner.buildTopic(userId, topic, outline, lessons,
+            Map<Integer, List<StudyPlanPlanner.SectionPlan>> plans =
+                    planner.sectionPlans(userId, topic, outline, lessons, minutes);
+            Map<Integer, List<StudyPlanLlmService.GeneratedDraft>> aiQuestions =
+                    llmService.questions(topic, outline, lessons, plans, userId);
+            StudyPlanPlanner.Draft draft = planner.buildTopic(userId, topic, outline, lessons, plans,
                     aiQuestions, start, minutes, weekDays);
             if (draft.days().isEmpty()) {
                 throw new BizException(ErrorCode.BAD_GATEWAY, "课程没有可安排的题目，请稍后再试");
@@ -802,6 +804,7 @@ public class StudyPlanService {
                 task.getTitle(),
                 task.getDomain(),
                 task.getDifficulty(),
+                task.getKpName(),
                 dimension.name(),
                 dimension.label(),
                 intValue(task.getStatus()) == TASK_DONE,

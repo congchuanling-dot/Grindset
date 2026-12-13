@@ -85,6 +85,7 @@ export interface StudyPlanTask {
   title: string
   domain: string | null
   difficulty: number | null
+  kpName: string | null
   dimension: string
   dimensionLabel: string
   done: boolean

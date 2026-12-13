@@ -615,7 +615,7 @@ function DayCard({ day, plan, readonly, navigate, onUpdate }: {
         <span className="ml-auto text-[10px] text-slate-400">{day.doneCount}/{day.taskCount}</span>
       </div>
       {day.reason && <p className="mb-2 text-[11px] leading-5 text-slate-500">{day.reason}</p>}
-      {day.lesson && <LessonBlock lesson={day.lesson} />}
+      {day.lesson && <LessonBlock lesson={day.lesson} tasks={day.tasks} />}
       <div className="space-y-2">
         {day.tasks.map((task) => (
           <TaskRow
@@ -632,10 +632,14 @@ function DayCard({ day, plan, readonly, navigate, onUpdate }: {
   )
 }
 
-function LessonBlock({ lesson }: { lesson: StudyPlanLesson }) {
+function LessonBlock({ lesson, tasks }: { lesson: StudyPlanLesson; tasks: StudyPlanTask[] }) {
   const [opened, setOpened] = useState<number[]>([])
   const sections = lesson.sections ?? []
   const allOpen = sections.length > 0 && opened.length === sections.length
+
+  function practiceCount(kpName: string) {
+    return tasks.filter((task) => task.kpName === kpName).length
+  }
 
   function toggle(index: number) {
     setOpened((prev) => prev.includes(index)
@@ -685,6 +689,15 @@ function LessonBlock({ lesson }: { lesson: StudyPlanLesson }) {
                       {section.oneLiner}
                     </span>
                   )}
+                  <span className={`mt-1 inline-block rounded px-1.5 py-0.5 text-[10px] ${
+                    practiceCount(section.kpName) > 0
+                      ? 'bg-slate-100 text-slate-500'
+                      : 'bg-amber-50 text-amber-600'
+                  }`}>
+                    {practiceCount(section.kpName) > 0
+                      ? `今日练习 ${practiceCount(section.kpName)} 题`
+                      : '本节暂无匹配练习'}
+                  </span>
                 </span>
                 {open ? <ChevronUp size={13} className="shrink-0 text-slate-400" />
                   : <ChevronDown size={13} className="shrink-0 text-slate-400" />}
@@ -810,6 +823,14 @@ function TaskRow({ task, planId, readonly, navigate, onUpdate }: {
         <span className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] ${typeClass(task.type)}`}>
           {task.typeLabel}
         </span>
+        {task.kpName && (
+          <span
+            title={`对应知识点：${task.kpName}`}
+            className="hidden max-w-[130px] shrink-0 truncate rounded bg-slate-50 px-1.5 py-0.5 text-[10px] text-slate-500 sm:inline"
+          >
+            {task.kpName}
+          </span>
+        )}
         {bankQuestion ? (
           <button
             type="button"

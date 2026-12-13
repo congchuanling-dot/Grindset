@@ -29,7 +29,6 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
@@ -48,6 +47,11 @@ import static com.grindset.backend.common.Numbers.intValue;
 public class StudyPlanPlanner {
 
     private static final int TEXT_POOL_LIMIT = 8000;
+
+    /** 拆小节关键词时要过滤的空泛词，避免匹配到无关题 */
+    private static final Set<String> GENERIC_KEYWORDS = Set.of(
+            "关系", "区别", "联系", "机制", "原理", "流程", "过程", "模型",
+            "作用", "入门", "基础", "核心", "概念", "使用", "场景", "介绍");
 
     private final MasteryService masteryService;
     private final MistakeService mistakeService;
@@ -232,13 +236,49 @@ public class StudyPlanPlanner {
     // ------------------------------------------------------------------
 
     /**
-     * 按课程大纲排期：每天一篇讲义 + 若干题库题 + AI 题（题库没有的题型）。
-     * AI 出题失败时用知识点兜底出一道自测题，保证每天都有 AI 环节。
+     * 主题模式第一步：以讲义小节为准，给每个知识点找一道题库题。
+     * 严格匹配不到就留空，交给 AI 按该小节出题，不再从同领域随便挑。
+     */
+    public Map<Integer, List<SectionPlan>> sectionPlans(long userId,
+                                                        String topic,
+                                                        List<StudyPlanViews.OutlineDay> outline,
+                                                        Map<Integer, StudyPlanViews.Lesson> lessons,
+                                                        int dailyMinutes) {
+        int minutes = Math.max(properties.getMinDailyMinutes(),
+                Math.min(properties.getMaxDailyMinutes(), dailyMinutes));
+        int budget = Math.max(1, questionPerDay(minutes) * 2);
+        List<QuestionBank> pool = textPool();
+        Map<Long, Integer> progress = progressOf(userId);
+        Set<Long> used = new HashSet<>();
+
+        Map<Integer, List<SectionPlan>> result = new LinkedHashMap<>();
+        for (StudyPlanViews.OutlineDay day : outline) {
+            List<SectionPlan> plans = new ArrayList<>();
+            int left = budget;
+            for (String section : sectionNames(day, lessons.get(day.dayIndex()))) {
+                if (left <= 0) {
+                    break;
+                }
+                left--;
+                QuestionBank picked = pickSectionText(pool, used, progress, section, topic);
+                if (picked != null) {
+                    used.add(picked.getId());
+                }
+                plans.add(new SectionPlan(section, picked));
+            }
+            result.put(day.dayIndex(), plans);
+        }
+        return result;
+    }
+
+    /**
+     * 按讲义小节排期：每个小节至少一道题，题库没覆盖就用 AI 题，AI 也没有就出该小节自测题。
      */
     public Draft buildTopic(long userId,
                             String topic,
                             List<StudyPlanViews.OutlineDay> outline,
                             Map<Integer, StudyPlanViews.Lesson> lessons,
+                            Map<Integer, List<SectionPlan>> plans,
                             Map<Integer, List<StudyPlanLlmService.GeneratedDraft>> aiQuestions,
                             LocalDate start,
                             int dailyMinutes,
@@ -246,12 +286,6 @@ public class StudyPlanPlanner {
         int minutes = Math.max(properties.getMinDailyMinutes(),
                 Math.min(properties.getMaxDailyMinutes(), dailyMinutes));
         int studyWeekDays = Math.max(3, Math.min(7, weekDays));
-        int bankPerDay = Math.max(1, Math.min(4, questionPerDay(minutes) - 1));
-        int difficulty = difficultyFor(readiness(userId));
-
-        List<QuestionBank> textPool = textPool();
-        Map<Long, Integer> progress = progressOf(userId);
-        Set<Long> used = new HashSet<>();
 
         List<DayDraft> days = new ArrayList<>();
         int calendar = 0;
@@ -260,43 +294,46 @@ public class StudyPlanPlanner {
                 calendar++;
             }
             LocalDate date = start.plusDays(calendar++);
+            StudyPlanViews.Lesson lesson = lessons.get(day.dayIndex());
+            List<SectionPlan> dayPlans = plans.getOrDefault(day.dayIndex(), List.of());
             List<TaskDraft> tasks = new ArrayList<>();
 
+            String lessonKp = dayPlans.isEmpty() ? firstOf(day.kpNames()) : dayPlans.get(0).kpName();
             tasks.add(new TaskDraft(StudyTaskType.LESSON, null,
-                    "今日讲义：" + day.title(), topic, null, firstOf(day.kpNames()),
+                    "今日讲义：" + day.title(), topic, null, lessonKp,
                     TrainingDimension.BASICS, null));
 
-            for (int i = 0; i < bankPerDay; i++) {
-                QuestionBank picked = pickTopicText(textPool, used, progress, topic, day.kpNames());
-                if (picked == null) {
-                    break;
+            for (SectionPlan plan : dayPlans) {
+                if (plan.bank() != null) {
+                    QuestionBank bank = plan.bank();
+                    tasks.add(new TaskDraft(StudyTaskType.QUESTION, bank.getId(), bank.getTitle(),
+                            bank.getDomain(), bank.getDifficulty(), plan.kpName(),
+                            TrainingDimension.of(bank.getType(), bank.getJudgeMode(), bank.getDomain()),
+                            null));
+                    continue;
                 }
-                used.add(picked.getId());
-                tasks.add(new TaskDraft(StudyTaskType.QUESTION, picked.getId(), picked.getTitle(),
-                        picked.getDomain(), picked.getDifficulty(), firstOf(day.kpNames()),
-                        TrainingDimension.of(picked.getType(), picked.getJudgeMode(), picked.getDomain()),
-                        null));
+                StudyPlanLlmService.GeneratedDraft generated =
+                        findDraft(aiQuestions.get(day.dayIndex()), plan.kpName());
+                if (generated != null) {
+                    tasks.add(new TaskDraft(StudyTaskType.AI_QUESTION, null, generated.title(), topic,
+                            2, plan.kpName(), TrainingDimension.BASICS, toJson(generated)));
+                } else {
+                    tasks.add(selfCheck(plan.kpName(), lessonOneLiner(lesson, plan.kpName()), topic));
+                }
             }
 
             boolean hasCoding = false;
-            boolean hasAi = false;
             for (StudyPlanLlmService.GeneratedDraft generated
                     : aiQuestions.getOrDefault(day.dayIndex(), List.of())) {
-                if (generated.coding() && !day.coding()) {
+                if (!generated.coding() || !day.coding()) {
                     continue;
                 }
-                tasks.add(new TaskDraft(
-                        generated.coding() ? StudyTaskType.CODING : StudyTaskType.AI_QUESTION,
-                        null, generated.title(), topic, 2, firstOf(day.kpNames()),
-                        TrainingDimension.BASICS, toJson(generated)));
-                hasAi = true;
-                hasCoding = hasCoding || generated.coding();
-            }
-            if (!hasAi) {
-                tasks.add(fallbackAi(day, topic));
+                tasks.add(new TaskDraft(StudyTaskType.CODING, null, generated.title(), topic, 2,
+                        lessonKp, TrainingDimension.CODING, toJson(generated)));
+                hasCoding = true;
             }
             if (day.coding() && !hasCoding) {
-                tasks.add(codingFallback(day, topic));
+                tasks.add(codingFallback(day, topic, lessonKp));
             }
 
             days.add(new DayDraft(date, day.dayIndex(),
@@ -312,8 +349,7 @@ public class StudyPlanPlanner {
         Map<String, Object> strategy = new LinkedHashMap<>();
         strategy.put("mode", "TOPIC");
         strategy.put("topic", topic);
-        strategy.put("bankPerDay", bankPerDay);
-        strategy.put("textPool", textPool.size());
+        strategy.put("questionBudgetPerDay", Math.max(1, questionPerDay(minutes) * 2));
         strategy.put("outlineDays", outline.size());
 
         String planTitle = topic.strip() + " · " + outline.size() + " 天学习计划";
@@ -372,27 +408,76 @@ public class StudyPlanPlanner {
         return result;
     }
 
-    /** 题库里没有 AI 出题结果时，用当天知识点兜底一道口述自测题 */
-    private TaskDraft fallbackAi(StudyPlanViews.OutlineDay day, String topic) {
-        List<String> kps = day.kpNames();
-        String focus = kps.isEmpty() ? day.title() : String.join("、", kps);
+    /** 某个小节既没有题库题也没有 AI 题时，用该小节本身出一道口述自测题 */
+    private TaskDraft selfCheck(String kpName, String oneLiner, String topic) {
+        String focus = oneLiner == null || oneLiner.isBlank()
+                ? kpName : kpName + "（" + oneLiner + "）";
         StudyPlanLlmService.GeneratedDraft generated = new StudyPlanLlmService.GeneratedDraft(
-                "自测：" + day.title(),
-                "围绕「" + focus + "」讲清楚：核心原理、为什么这样设计、什么场景会用、常见坑是什么。",
-                kps, null, "SCENARIO", false);
+                kpName,
+                "自测：" + kpName,
+                "围绕「" + focus + "」讲清楚：它是什么、为什么这样设计、什么场景会用、常见坑是什么。",
+                List.of(kpName), null, "SCENARIO", false);
         return new TaskDraft(StudyTaskType.AI_QUESTION, null, generated.title(), topic, 2,
-                firstOf(kps), TrainingDimension.BASICS, toJson(generated));
+                kpName, TrainingDimension.BASICS, toJson(generated));
     }
 
     /** 大纲标了 coding 但模型没给题时，给一道可手写的通用实现题 */
-    private TaskDraft codingFallback(StudyPlanViews.OutlineDay day, String topic) {
+    private TaskDraft codingFallback(StudyPlanViews.OutlineDay day, String topic, String lessonKp) {
         StudyPlanLlmService.GeneratedDraft generated = new StudyPlanLlmService.GeneratedDraft(
+                lessonKp,
                 "编码练习：" + day.title(),
                 "结合「" + topic + "」写一段可运行的代码，体现当天知识点（" + String.join("、", day.kpNames())
                         + "）的核心机制，并说明复杂度与边界。",
                 day.kpNames(), null, "CODING", true);
         return new TaskDraft(StudyTaskType.CODING, null, generated.title(), topic, 2,
-                firstOf(day.kpNames()), TrainingDimension.CODING, toJson(generated));
+                lessonKp, TrainingDimension.CODING, toJson(generated));
+    }
+
+    private static List<String> sectionNames(StudyPlanViews.OutlineDay day,
+                                             StudyPlanViews.Lesson lesson) {
+        if (lesson != null && lesson.sections() != null && !lesson.sections().isEmpty()) {
+            List<String> names = new ArrayList<>();
+            for (StudyPlanViews.LessonSection section : lesson.sections()) {
+                String name = Texts.blankToNull(section.kpName());
+                if (name != null) {
+                    names.add(name);
+                }
+            }
+            if (!names.isEmpty()) {
+                return names;
+            }
+        }
+        return day.kpNames();
+    }
+
+    private static String lessonOneLiner(StudyPlanViews.Lesson lesson, String kpName) {
+        if (lesson == null || lesson.sections() == null) {
+            return null;
+        }
+        String key = KnowledgePointKeys.keyOf(kpName);
+        for (StudyPlanViews.LessonSection section : lesson.sections()) {
+            if (KnowledgePointKeys.keyOf(section.kpName()).equals(key)) {
+                return section.oneLiner();
+            }
+        }
+        return null;
+    }
+
+    private static StudyPlanLlmService.GeneratedDraft findDraft(
+            List<StudyPlanLlmService.GeneratedDraft> drafts, String kpName) {
+        if (drafts == null || drafts.isEmpty()) {
+            return null;
+        }
+        String key = KnowledgePointKeys.keyOf(kpName);
+        for (StudyPlanLlmService.GeneratedDraft draft : drafts) {
+            if (draft.coding()) {
+                continue;
+            }
+            if (KnowledgePointKeys.keyOf(draft.kpName()).equals(key)) {
+                return draft;
+            }
+        }
+        return null;
     }
 
     // ------------------------------------------------------------------
@@ -445,39 +530,36 @@ public class StudyPlanPlanner {
         return best;
     }
 
-    /** 主题模式：优先命中当天知识点，其次同领域，最后难度贴合 */
-    private QuestionBank pickTopicText(List<QuestionBank> pool, Set<Long> used,
-                                       Map<Long, Integer> progress, String topic, List<String> kpNames) {
+    /**
+     * 主题模式：只按讲义小节严格匹配，匹配不到就返回 null（交给 AI 出题）。
+     * 不再用「同领域」兜底，避免召回的题和当天讲义对不上。
+     */
+    private QuestionBank pickSectionText(List<QuestionBank> pool, Set<Long> used,
+                                         Map<Long, Integer> progress, String sectionName, String topic) {
+        List<String> keywords = keywordsOf(sectionName, topic);
+        if (keywords.isEmpty()) {
+            return null;
+        }
         QuestionBank best = null;
-        int bestScore = Integer.MIN_VALUE;
-        String topicKey = topic == null ? "" : topic.strip().toLowerCase(Locale.ROOT);
+        int bestScore = 0;
         for (QuestionBank question : pool) {
             if (question.getId() == null || used.contains(question.getId())) {
                 continue;
             }
-            int score = 0;
+            int score = sectionScore(question, keywords);
+            if (score <= 0) {
+                continue;
+            }
             Integer status = progress.get(question.getId());
             if (status == null) {
-                score += 10;
+                score += 6;
             } else if (status == 2) {
-                score += 16;
+                score += 8;
             } else {
-                score -= 4;
-            }
-            String domain = question.getDomain() == null ? "" : question.getDomain().toLowerCase(Locale.ROOT);
-            boolean inTopic = !topicKey.isEmpty()
-                    && (domain.contains(topicKey) || topicKey.contains(domain));
-            if (inTopic) {
-                score += 26;
-            }
-            for (int i = 0; i < kpNames.size() && i < 5; i++) {
-                if (QuestionKpMatcher.contains(question, KnowledgePointKeys.keyOf(kpNames.get(i)))) {
-                    score += 30 - i * 2;
-                    break;
-                }
+                score -= 5;
             }
             if (question.getDifficulty() != null && question.getDifficulty() == 2) {
-                score += 4;
+                score += 2;
             }
             boolean better = best == null || score > bestScore
                     || (score == bestScore && question.getId() < best.getId());
@@ -487,6 +569,60 @@ public class StudyPlanPlanner {
             }
         }
         return best;
+    }
+
+    private static int sectionScore(QuestionBank question, List<String> keywords) {
+        int best = 0;
+        if (question.getKpNames() != null) {
+            for (String name : question.getKpNames()) {
+                String kp = KnowledgePointKeys.keyOf(name);
+                if (kp.isEmpty()) {
+                    continue;
+                }
+                for (String keyword : keywords) {
+                    String key = KnowledgePointKeys.keyOf(keyword);
+                    if (key.isEmpty()) {
+                        continue;
+                    }
+                    if (kp.equals(key)) {
+                        best = Math.max(best, 120);
+                    } else if (key.length() >= 3 && (kp.contains(key) || key.contains(kp))) {
+                        best = Math.max(best, 80);
+                    }
+                }
+            }
+        }
+        String title = KnowledgePointKeys.keyOf(question.getTitle());
+        for (String keyword : keywords) {
+            String key = KnowledgePointKeys.keyOf(keyword);
+            if (key.length() >= 3 && title.contains(key)) {
+                best = Math.max(best, 60);
+            }
+        }
+        return best;
+    }
+
+    /** 小节名拆成关键词：整名 + 按连接词拆出的片段；过滤主题名和空泛词 */
+    private static List<String> keywordsOf(String sectionName, String topic) {
+        java.util.LinkedHashSet<String> keywords = new java.util.LinkedHashSet<>();
+        String topicKey = topic == null ? "" : KnowledgePointKeys.keyOf(topic);
+        addKeyword(keywords, sectionName, topicKey);
+        for (String part : sectionName.split("[、，,：:；;（）()【】\\[\\]/|与和及\\s]+")) {
+            addKeyword(keywords, part, topicKey);
+        }
+        return new ArrayList<>(keywords);
+    }
+
+    private static void addKeyword(Set<String> keywords, String raw, String topicKey) {
+        String value = raw == null ? "" : raw.strip();
+        if (value.length() < 2) {
+            return;
+        }
+        String key = KnowledgePointKeys.keyOf(value);
+        if (key.isEmpty() || key.equals(topicKey) || GENERIC_KEYWORDS.contains(key)) {
+            return;
+        }
+        keywords.add(value);
     }
 
     private QuestionBank pickCoding(List<QuestionBank> pool, Set<Long> used,
@@ -641,6 +777,10 @@ public class StudyPlanPlanner {
     public record TaskDraft(StudyTaskType type, Long questionId, String title, String domain,
                             Integer difficulty, String kpName, TrainingDimension dimension,
                             String generatedJson) {
+    }
+
+    /** 某个知识点小节的配题计划；bank 为空表示题库没覆盖，需要 AI 出题 */
+    public record SectionPlan(String kpName, QuestionBank bank) {
     }
 
     public record DayDraft(LocalDate date, int dayIndex, String title,
