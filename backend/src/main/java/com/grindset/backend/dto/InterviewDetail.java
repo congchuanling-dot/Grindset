@@ -26,6 +26,8 @@ public record InterviewDetail(
         int status,
         Integer overallScore,
         String createdAt,
+        String finishedAt,
+        Integer durationMinutes,
         List<QuestionView> questions,
         ReportView report) {
 

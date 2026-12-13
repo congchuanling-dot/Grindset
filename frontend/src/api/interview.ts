@@ -15,6 +15,43 @@ export interface InterviewSummary {
   status: number
   overallScore: number | null
   createdAt: string
+  finishedAt: string | null
+  durationMinutes: number | null
+  reportAvailable: boolean
+  topWeakPoints: string[]
+  dimensionScores: Record<string, number>
+}
+
+export interface InterviewPage {
+  items: InterviewSummary[]
+  total: number
+  page: number
+  size: number
+}
+
+export interface InterviewListParams {
+  page?: number
+  size?: number
+  resumeIds?: string[]
+  status?: number
+  keyword?: string
+  minScore?: number
+  maxScore?: number
+  from?: string
+  to?: string
+  sort?: 'createdAt_desc' | 'createdAt_asc' | 'score_desc' | 'score_asc'
+}
+
+export interface InterviewStats {
+  total: number
+  finished: number
+  ongoing: number
+  avgScore: number | null
+  bestScore: number | null
+  weekCount: number
+  scoreTrend: { date: string; score: number }[]
+  dimensionAvg: Record<string, number>
+  topWeaknesses: { name: string; count: number }[]
 }
 
 export interface InterviewMessage {
@@ -160,6 +197,8 @@ export interface InterviewDetail {
   status: number
   overallScore: number | null
   createdAt: string
+  finishedAt: string | null
+  durationMinutes: number | null
   questions: InterviewQuestion[]
   report: InterviewReport | null
 }
@@ -221,13 +260,34 @@ export async function previewInterviewPlan(payload: InterviewPlanPayload): Promi
   return unwrapJson<InterviewPlanPreview>(res, '生成面试计划失败')
 }
 
-/** 面试记录列表,可按简历 id 过滤(多个简历取并集) */
-export async function listInterviews(resumeIds?: string[]): Promise<InterviewSummary[]> {
-  const params = new URLSearchParams()
-  for (const id of resumeIds ?? []) params.append('resumeIds', id)
-  const query = params.toString()
+/** 面试记录列表：分页 + 筛选 + 排序 */
+export async function listInterviews(params: InterviewListParams = {}): Promise<InterviewPage> {
+  const search = new URLSearchParams()
+  if (params.page) search.set('page', String(params.page))
+  if (params.size) search.set('size', String(params.size))
+  for (const id of params.resumeIds ?? []) search.append('resumeIds', id)
+  if (params.status != null) search.set('status', String(params.status))
+  if (params.keyword) search.set('keyword', params.keyword)
+  if (params.minScore != null) search.set('minScore', String(params.minScore))
+  if (params.maxScore != null) search.set('maxScore', String(params.maxScore))
+  if (params.from) search.set('from', params.from)
+  if (params.to) search.set('to', params.to)
+  if (params.sort) search.set('sort', params.sort)
+  const query = search.toString()
   const res = await request(`/api/interviews${query ? `?${query}` : ''}`)
-  return unwrapJson<InterviewSummary[]>(res, '加载面试记录失败')
+  return unwrapJson<InterviewPage>(res, '加载面试记录失败')
+}
+
+/** 面试档案统计 */
+export async function getInterviewStats(): Promise<InterviewStats> {
+  const res = await request('/api/interviews/stats')
+  return unwrapJson<InterviewStats>(res, '加载面试统计失败')
+}
+
+/** 复用原场配置再开一场 */
+export async function retryInterview(id: string): Promise<InterviewDetail> {
+  const res = await request(`/api/interviews/${id}/retry`, { method: 'POST' })
+  return unwrapJson<InterviewDetail>(res, '重新开始面试失败')
 }
 
 export async function getInterview(id: string): Promise<InterviewDetail> {

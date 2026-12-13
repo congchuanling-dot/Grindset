@@ -34,6 +34,7 @@ import {
 } from '../api/questionBank'
 import MarkdownContent from '../components/MarkdownContent'
 import { difficultyClass, difficultyLabel } from '../components/questions/QuestionBadges'
+import SimilarQuestions from '../components/questions/SimilarQuestions'
 
 // 用本地打包的 monaco，避免编辑器依赖外部 CDN
 self.MonacoEnvironment = { getWorker: () => new editorWorker() }
@@ -256,6 +257,15 @@ function CodingWorkspace({ questionId }: CodingWorkspaceProps) {
                   平台不提供测试用例。请在自己的 main 里构造输入、调用解法，用控制台输出结果；
                   点「AI 点评」会检查逻辑是否正确、有没有漏掉的边界或潜在 bug。
                 </p>
+              </div>
+
+              <div className="mt-4">
+                <SimilarQuestions
+                  questionId={detail.id}
+                  judgeMode="CODING"
+                  pathPrefix="/questions/coding"
+                  compact
+                />
               </div>
 
               {reviews.length > 0 && (

@@ -7,7 +7,11 @@ import com.grindset.backend.common.InterviewStyle;
 import com.grindset.backend.common.JobLevel;
 import com.grindset.backend.common.Texts;
 import com.grindset.backend.config.InterviewProperties;
+import com.grindset.backend.dedup.DedupHistory;
+import com.grindset.backend.dedup.DedupHistoryItem;
+import com.grindset.backend.dedup.QuestionCandidate;
 import com.grindset.backend.dto.BankEvaluation;
+import com.grindset.backend.dto.QuestionCandidateBatch;
 import com.grindset.backend.dto.InterviewReport;
 import com.grindset.backend.dto.InterviewTurnDecision;
 import com.grindset.backend.dto.JdProfile;
@@ -47,6 +51,9 @@ public class InterviewLlmService {
             7. 如果提供了目标岗位画像和本题考察能力项,题目必须围绕该能力项出题,
                并优先结合 JD 必须项与候选人简历里的真实项目。
             8. 公司信息只用于调整面试风格和侧重点,不得编造该公司真实面试流程或真题。
+            9. 如果提供了历史面试问题,不要生成与其语义相同的问题,即使换了说法也不行;
+               同一能力项必须换角度:原理 -> 项目落地 -> 故障排查 -> 方案取舍。
+            10. 生成多个候选时,候选之间必须是不同角度,不能是同一道题换说法。
             """;
 
     private static final String DECISION_SYSTEM = """
@@ -269,15 +276,68 @@ public class InterviewLlmService {
      */
     public void streamQuestion(InterviewSession session, String resumeText, int seq,
                                List<String> coveredPoints, List<String> weakPoints,
-                               JdProfile profile, String competency,
+                               JdProfile profile, String competency, DedupHistory history,
                                Consumer<String> onDelta) {
         ModelCatalogService.SelectedModel selection = selectModel();
         List<ChatMessage> messages = new ArrayList<>();
         messages.add(new ChatMessage(ChatMessage.ROLE_SYSTEM, QUESTION_SYSTEM));
         messages.add(new ChatMessage(ChatMessage.ROLE_USER,
-                questionPrompt(session, resumeText, seq, coveredPoints, weakPoints, profile, competency)));
+                questionPrompt(session, resumeText, seq, coveredPoints, weakPoints, profile,
+                        competency, history, 1, List.of())));
         router.stream(selection.targets(), selection.model(), messages, onDelta,
                 usageContext(session, AiBizType.INTERVIEW_QUESTION));
+    }
+
+    /**
+     * 非流式生成多个候选题，供去重校验后选择。
+     * 失败由上层回退到单题流式生成，保证面试不中断。
+     */
+    public List<QuestionCandidate> generateQuestionCandidates(InterviewSession session,
+                                                              String resumeText, int seq,
+                                                              List<String> coveredPoints,
+                                                              List<String> weakPoints,
+                                                              JdProfile profile, String competency,
+                                                              DedupHistory history, int count,
+                                                              List<String> rejected) {
+        ModelCatalogService.SelectedModel selection = selectModel();
+        List<ChatMessage> messages = new ArrayList<>();
+        messages.add(new ChatMessage(ChatMessage.ROLE_SYSTEM, QUESTION_SYSTEM));
+        messages.add(new ChatMessage(ChatMessage.ROLE_USER,
+                questionPrompt(session, resumeText, seq, coveredPoints, weakPoints, profile,
+                        competency, history, count, rejected)));
+        return llmJson.call(selection.targets(), selection.model(), messages,
+                raw -> normalizeCandidates(llmJson.parse(raw, QuestionCandidateBatch.class), count),
+                "AI 出题结果异常,请稍后重试",
+                usageContext(session, AiBizType.INTERVIEW_QUESTION));
+    }
+
+    private static List<QuestionCandidate> normalizeCandidates(QuestionCandidateBatch batch, int count) {
+        if (batch == null || batch.candidates() == null || batch.candidates().isEmpty()) {
+            throw new BizException(ErrorCode.BAD_GATEWAY, "AI 没有生成有效候选题");
+        }
+        List<QuestionCandidate> result = new ArrayList<>();
+        for (QuestionCandidate candidate : batch.candidates()) {
+            if (candidate == null || candidate.question() == null
+                    || candidate.question().isBlank()) {
+                continue;
+            }
+            String question = candidate.question().strip();
+            boolean duplicated = result.stream()
+                    .anyMatch(item -> item.question().equals(question));
+            if (duplicated) {
+                continue;
+            }
+            result.add(new QuestionCandidate(question,
+                    candidate.competency() == null ? null : candidate.competency().strip(),
+                    candidate.angle() == null ? null : candidate.angle().strip()));
+            if (result.size() >= Math.max(1, count)) {
+                break;
+            }
+        }
+        if (result.isEmpty()) {
+            throw new BizException(ErrorCode.BAD_GATEWAY, "AI 没有生成有效候选题");
+        }
+        return result;
     }
 
     /**
@@ -451,11 +511,30 @@ public class InterviewLlmService {
     private static String questionPrompt(InterviewSession session, String resumeText,
                                          int seq, List<String> coveredPoints,
                                          List<String> weakPoints,
-                                         JdProfile profile, String competency) {
+                                         JdProfile profile, String competency,
+                                         DedupHistory history, int candidateCount,
+                                         List<String> rejected) {
         String covered = coveredPoints == null || coveredPoints.isEmpty()
                 ? "无" : String.join("、", coveredPoints);
         String weak = weakPoints == null || weakPoints.isEmpty()
                 ? "无" : String.join("、", weakPoints);
+        String tail;
+        if (candidateCount <= 1) {
+            tail = "请直接输出这一道题。";
+        } else {
+            tail = "请生成 " + candidateCount + " 个候选主问题,分别从不同角度切入。\n"
+                    + "只输出 JSON:{\"candidates\":[{\"question\":\"...\","
+                    + "\"competency\":\"...\",\"angle\":\"原理/项目落地/故障排查/方案取舍\"}]}\n"
+                    + "不要输出 JSON 以外的内容。";
+        }
+        String rejectedText = "";
+        if (rejected != null && !rejected.isEmpty()) {
+            StringBuilder builder = new StringBuilder("以下候选已被判定为重复,请换角度避开:\n");
+            for (String item : rejected) {
+                builder.append("- ").append(Texts.truncate(item, 120)).append('\n');
+            }
+            rejectedText = builder.toString();
+        }
         return """
                 面试岗位:%s
                 目标公司:%s
@@ -466,6 +545,8 @@ public class InterviewLlmService {
                 当前进度:第 %d / %d 题
                 已考察知识点:%s
                 参考薄弱知识点:%s
+                历史面试问题(只用于避免重复,不要照抄):
+                %s
                 本题考察能力项:%s
                 该能力项 JD 期望:%s
 
@@ -476,16 +557,50 @@ public class InterviewLlmService {
                 %s
                 >>>
 
-                请直接输出这一道题。
+                %s
+                %s
                 """.formatted(blankToDash(session.getPosition()),
                 blankToDash(session.getCompany()),
                 session.getJobLevel() == null ? "未指定" : session.getJobLevel().label(),
                 blankToDash(session.getRound()),
                 styleLabel(session.getStyle()), focusText(session.getFocus()),
-                seq, session.getQuestionCount(), covered, weak,
+                seq, session.getQuestionCount(), covered, weak, historyText(history),
                 blankToDash(competency),
                 blankToDash(expectationOf(profile, competency)),
-                jdContext(session, profile), resumeText);
+                jdContext(session, profile), resumeText, rejectedText, tail);
+    }
+
+    /** 把历史题转成提示词；只给语义样本，不做关键词匹配 */
+    private static String historyText(DedupHistory history) {
+        if (history == null || history.isEmpty()) {
+            return "无";
+        }
+        StringBuilder builder = new StringBuilder();
+        if (!history.avoid().isEmpty()) {
+            builder.append("最近问过、不要重复语义的问题：\n");
+            int index = 1;
+            for (DedupHistoryItem item : history.avoid()) {
+                builder.append(index++).append(". ")
+                        .append(Texts.truncate(item.questionText(), 120));
+                if (item.score() != null) {
+                    builder.append("【得分 ").append(item.score()).append("】");
+                }
+                builder.append('\n');
+            }
+        }
+        if (!history.revisit().isEmpty()) {
+            builder.append("最近回答较弱、可以再次考察的问题：\n");
+            int index = 1;
+            for (DedupHistoryItem item : history.revisit()) {
+                builder.append(index++).append(". ")
+                        .append(Texts.truncate(item.questionText(), 120));
+                if (item.score() != null) {
+                    builder.append("【得分 ").append(item.score()).append("】");
+                }
+                builder.append('\n');
+            }
+        }
+        return builder.toString().strip();
     }
 
     private static String decisionPrompt(InterviewSession session, String resumeText,

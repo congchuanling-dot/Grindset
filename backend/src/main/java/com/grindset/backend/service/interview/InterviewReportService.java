@@ -25,6 +25,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -118,7 +119,15 @@ public class InterviewReportService {
                 questionMapper.update(patch, new QueryWrapper<InterviewQuestion>()
                         .eq("session_id", id)
                         .in("status", QuestionStatus.ASKING, QuestionStatus.ANSWERED));
+                LocalDateTime now = LocalDateTime.now();
                 current.setStatus(FINISHED);
+                current.setFinishedAt(now);
+                LocalDateTime startedAt = current.getStartedAt() == null
+                        ? current.getCreatedAt() : current.getStartedAt();
+                if (startedAt != null) {
+                    current.setDurationSec((int) Math.max(0,
+                            Duration.between(startedAt, now).getSeconds()));
+                }
                 sessionMapper.updateById(current);
             });
 

@@ -134,6 +134,19 @@ app:
     llm:
       provider: ${INTERVIEW_LLM_PROVIDER:}
       model: ${INTERVIEW_LLM_MODEL:}
+    # 面试出题去重（P0 默认 SHADOW：只记录判断，不改变出题结果）
+    dedup:
+      enabled: ${INTERVIEW_DEDUP_ENABLED:true}
+      mode: ${INTERVIEW_DEDUP_MODE:ENFORCE}
+      collection: ${INTERVIEW_DEDUP_COLLECTION:interview_question_qwen37_1024}
+      history-limit: ${INTERVIEW_DEDUP_HISTORY_LIMIT:5}
+      check-limit: ${INTERVIEW_DEDUP_CHECK_LIMIT:5}
+      hard-reject-similarity: ${INTERVIEW_DEDUP_HARD_REJECT:0.90}
+      soft-reject-similarity: ${INTERVIEW_DEDUP_SOFT_REJECT:0.85}
+      recent-days: ${INTERVIEW_DEDUP_RECENT_DAYS:30}
+      high-score: ${INTERVIEW_DEDUP_HIGH_SCORE:4}
+      low-score: ${INTERVIEW_DEDUP_LOW_SCORE:2}
+      prompt-version: ${INTERVIEW_DEDUP_PROMPT_VERSION:question_v2}
 
   # 弱项驱动复练闭环
   training:
@@ -185,3 +198,23 @@ app:
   judge:
     java-image: ${JUDGE_JAVA_IMAGE:eclipse-temurin:21-jdk-alpine}
     python-image: ${JUDGE_PYTHON_IMAGE:python:3.12-slim}
+
+  # 向量库(Qdrant, REST 6333)。本地用 docker-compose.qdrant.yml 启动。
+  # api-key 默认值与编排文件里的 QDRANT_API_KEY 默认值一致;生产环境必须用环境变量覆盖。
+  qdrant:
+    url: ${QDRANT_URL:http://localhost:6333}
+    api-key: ${QDRANT_API_KEY:grindset-local-key}
+    timeout-seconds: ${QDRANT_TIMEOUT_SECONDS:10}
+
+  # 题库向量化。渠道地址与 API Key 复用 llm_channels / llm_keys,
+  # 只声明用哪个厂商、哪个 embedding 模型和目标集合。
+  # 换 embedding 模型时必须换 collection 并全量重建,不同模型的向量空间不互通。
+  embedding:
+    enabled: ${EMBEDDING_ENABLED:true}
+    provider: ${EMBEDDING_PROVIDER:qwen}
+    model: ${EMBEDDING_MODEL:qwen3.7-text-embedding}
+    dimensions: ${EMBEDDING_DIMENSIONS:1024}
+    collection: ${EMBEDDING_COLLECTION:question_bank_qwen37_1024}
+    # qwen3.7 单请求上限 20;text-embedding-v4 是 10
+    batch-size: ${EMBEDDING_BATCH_SIZE:20}
+    timeout-seconds: ${EMBEDDING_TIMEOUT_SECONDS:60}

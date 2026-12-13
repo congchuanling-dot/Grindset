@@ -62,6 +62,15 @@ public class InterviewSession {
 
     private Integer overallScore;
 
+    /** 面试开始时间（创建会话时写入） */
+    private LocalDateTime startedAt;
+
+    /** 面试结束时间（生成复盘/结束会话时写入） */
+    private LocalDateTime finishedAt;
+
+    /** 面试时长（秒），结束会话时计算一次，列表直接读 */
+    private Integer durationSec;
+
     private String reportJson;
 
     private LocalDateTime createdAt;
@@ -202,6 +211,30 @@ public class InterviewSession {
 
     public void setOverallScore(Integer overallScore) {
         this.overallScore = overallScore;
+    }
+
+    public LocalDateTime getStartedAt() {
+        return startedAt;
+    }
+
+    public void setStartedAt(LocalDateTime startedAt) {
+        this.startedAt = startedAt;
+    }
+
+    public LocalDateTime getFinishedAt() {
+        return finishedAt;
+    }
+
+    public void setFinishedAt(LocalDateTime finishedAt) {
+        this.finishedAt = finishedAt;
+    }
+
+    public Integer getDurationSec() {
+        return durationSec;
+    }
+
+    public void setDurationSec(Integer durationSec) {
+        this.durationSec = durationSec;
     }
 
     public String getReportJson() {

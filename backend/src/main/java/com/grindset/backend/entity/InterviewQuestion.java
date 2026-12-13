@@ -24,6 +24,9 @@ public class InterviewQuestion {
 
     private Integer seq;
 
+    /** 主问题正文，用于出题去重与溯源 */
+    private String questionText;
+
     /** VERBAL 语音题 / CODING 编程题 */
     private InterviewQuestionType questionType;
 
@@ -109,6 +112,14 @@ public class InterviewQuestion {
 
     public void setSeq(Integer seq) {
         this.seq = seq;
+    }
+
+    public String getQuestionText() {
+        return questionText;
+    }
+
+    public void setQuestionText(String questionText) {
+        this.questionText = questionText;
     }
 
     public InterviewQuestionType getQuestionType() {

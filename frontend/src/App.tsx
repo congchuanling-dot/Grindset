@@ -6,6 +6,7 @@ import AuthCallbackPage from './pages/AuthCallbackPage'
 import ChatPage from './pages/ChatPage'
 import InterviewPage from './pages/InterviewPage'
 import InterviewRecordsPage from './pages/InterviewRecordsPage'
+import InterviewReviewPage from './pages/InterviewReviewPage'
 import LoginPage from './pages/LoginPage'
 import InterviewRoomPage from './pages/InterviewRoomPage'
 import QuestionDetailPage from './pages/QuestionDetailPage'
@@ -60,6 +61,7 @@ function App() {
         <Route path="/interview" element={<InterviewPage />} />
         {/* 面试记录:按简历筛选,进入详情查看复盘 */}
         <Route path="/records" element={<InterviewRecordsPage />} />
+        <Route path="/records/:id" element={<InterviewReviewPage />} />
         {/* Token 用量:汇总各业务场景的模型调用 */}
         <Route path="/usage" element={<UsagePage />} />
 

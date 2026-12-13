@@ -13,6 +13,12 @@ import com.grindset.backend.dto.AnswerResult;
 import com.grindset.backend.dto.InterviewDetail;
 import com.grindset.backend.dto.InterviewTurnDecision;
 import com.grindset.backend.dto.JdProfile;
+import com.grindset.backend.dedup.DedupCheckResult;
+import com.grindset.backend.dedup.DedupHistory;
+import com.grindset.backend.dedup.DedupPolicy;
+import com.grindset.backend.dedup.DedupSelection;
+import com.grindset.backend.dedup.InterviewDedupService;
+import com.grindset.backend.dedup.QuestionCandidate;
 import com.grindset.backend.entity.InterviewMessage;
 import com.grindset.backend.entity.InterviewQuestion;
 import com.grindset.backend.entity.InterviewSession;
@@ -21,6 +27,8 @@ import com.grindset.backend.mapper.InterviewQuestionMapper;
 import com.grindset.backend.mapper.InterviewSessionMapper;
 import com.grindset.backend.service.InterviewLlmService;
 import com.grindset.backend.service.training.WeakPointProvider;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -48,6 +56,8 @@ import static com.grindset.backend.service.interview.InterviewViews.toView;
 @Service
 public class InterviewTurnService {
 
+    private static final Logger log = LoggerFactory.getLogger(InterviewTurnService.class);
+
     private final InterviewSessionService sessionService;
     private final InterviewSessionLocks locks;
     private final InterviewSessionMapper sessionMapper;
@@ -57,6 +67,7 @@ public class InterviewTurnService {
     private final InterviewContextBuilder contextBuilder;
     private final InterviewJdService jdService;
     private final WeakPointProvider weakPointProvider;
+    private final InterviewDedupService dedupService;
     private final SnowflakeIdGenerator idGenerator;
     private final TransactionTemplate transactionTemplate;
     private final ObjectMapper objectMapper;
@@ -70,6 +81,7 @@ public class InterviewTurnService {
                                 InterviewContextBuilder contextBuilder,
                                 InterviewJdService jdService,
                                 WeakPointProvider weakPointProvider,
+                                InterviewDedupService dedupService,
                                 SnowflakeIdGenerator idGenerator,
                                 TransactionTemplate transactionTemplate,
                                 ObjectMapper objectMapper) {
@@ -82,6 +94,7 @@ public class InterviewTurnService {
         this.contextBuilder = contextBuilder;
         this.jdService = jdService;
         this.weakPointProvider = weakPointProvider;
+        this.dedupService = dedupService;
         this.idGenerator = idGenerator;
         this.transactionTemplate = transactionTemplate;
         this.objectMapper = objectMapper;
@@ -115,8 +128,8 @@ public class InterviewTurnService {
             if (intValue(session.getCodingEnabled()) == 1 && seq == intValue(session.getQuestionCount())) {
                 throw new BizException(ErrorCode.CONFLICT, "请进入手撕代码环节");
             }
+            long startedAt = System.currentTimeMillis();
             String resumeText = contextBuilder.resumeText(userId, session.getResumeId());
-            //todo：按已经出过的题目去重，后续要改
             List<String> covered = coveredPoints(id);
             boolean hrRound = isHrRound(session);
             JdProfile jdProfile = hrRound ? null : jdService.profileOf(session);
@@ -127,15 +140,72 @@ public class InterviewTurnService {
             List<String> weakPoints = hrRound
                     ? List.of() : weakPointProvider.topWeakNames(userId, 5);
 
-            StringBuilder buffer = new StringBuilder();
-            llmService.streamQuestion(session, resumeText, seq, covered, weakPoints, jdProfile, competency,
-                    text -> {
-                        buffer.append(text);
-                        onDelta.accept(text);
-                    });
+            // 出题前先取历史语义记忆：高分题避免重复，低分题允许复测
+            DedupPolicy policy = dedupService.resolvePolicy(userId, session, competency);
+            DedupHistory history = dedupService.historyContext(userId, session, competency, policy);
 
-            String questionText = buffer.toString().strip();
-            if (questionText.isEmpty()) {
+            String questionText = null;
+            DedupSelection selection = null;
+            List<QuestionCandidate> candidates = List.of();
+            boolean usedSingleStream = false;
+
+            int candidateCount = Math.max(1, Math.min(5, policy.candidateCount()));
+            if (dedupService.isEnabled() && candidateCount > 1) {
+                try {
+                    candidates = llmService.generateQuestionCandidates(session, resumeText, seq,
+                            covered, weakPoints, jdProfile, competency, history, candidateCount, List.of());
+                    int genLatency = (int) Math.min(Integer.MAX_VALUE,
+                            System.currentTimeMillis() - startedAt);
+                    selection = dedupService.selectCandidates(userId, session, seq, competency,
+                            candidates, policy, genLatency);
+
+                    int attempts = 0;
+                    while (dedupService.isEnforce() && selection != null
+                            && selection.chosenIndex() >= 0
+                            && !selection.checks().get(selection.chosenIndex()).acceptable()
+                            && attempts < policy.maxRegenerate()) {
+                        List<String> rejected = candidates.stream()
+                                .map(QuestionCandidate::question).toList();
+                        List<QuestionCandidate> retry = llmService.generateQuestionCandidates(
+                                session, resumeText, seq, covered, weakPoints, jdProfile,
+                                competency, history, candidateCount, rejected);
+                        int retryLatency = (int) Math.min(Integer.MAX_VALUE,
+                                System.currentTimeMillis() - startedAt);
+                        DedupSelection retrySelection = dedupService.selectCandidates(userId,
+                                session, seq, competency, retry, policy, retryLatency);
+                        if (retrySelection.chosenIndex() < 0) {
+                            break;
+                        }
+                        candidates = retry;
+                        selection = retrySelection;
+                        attempts++;
+                    }
+
+                    if (selection == null || selection.chosenIndex() < 0) {
+                        usedSingleStream = true;
+                    } else {
+                        questionText = candidates.get(selection.chosenIndex()).question();
+                        streamText(questionText, onDelta);
+                    }
+                } catch (Exception e) {
+                    log.warn("候选出题失败,回退单题流式生成 sessionId={} reason={}",
+                            id, e.getMessage());
+                    usedSingleStream = true;
+                }
+            } else {
+                usedSingleStream = true;
+            }
+
+            if (usedSingleStream) {
+                StringBuilder buffer = new StringBuilder();
+                llmService.streamQuestion(session, resumeText, seq, covered, weakPoints,
+                        jdProfile, competency, history, text -> {
+                            buffer.append(text);
+                            onDelta.accept(text);
+                        });
+                questionText = buffer.toString().strip();
+            }
+            if (questionText == null || questionText.isEmpty()) {
                 throw new BizException(ErrorCode.BAD_GATEWAY, "AI 没有生成有效题目,请重试");
             }
 
@@ -144,6 +214,7 @@ public class InterviewTurnService {
             question.setId(questionId);
             question.setSessionId(id);
             question.setSeq(seq);
+            question.setQuestionText(questionText);
             question.setQuestionType(InterviewQuestionType.VERBAL);
             question.setStatus(QuestionStatus.ANSWERED);
             question.setFollowUpCount(0);
@@ -152,6 +223,18 @@ public class InterviewTurnService {
 
             InterviewMessage message = newMessage(questionId, 1, ROLE_INTERVIEWER, TYPE_QUESTION, questionText);
             messageMapper.insert(message);
+
+            int latency = (int) Math.min(Integer.MAX_VALUE, System.currentTimeMillis() - startedAt);
+            if (usedSingleStream || selection == null) {
+                // 回退单题流式生成时，题目已经展示，补一条校验溯源
+                dedupService.checkAndTrace(userId, session, question, questionText,
+                        latency, policy, null);
+            } else {
+                DedupCheckResult chosen = selection.checks().get(selection.chosenIndex());
+                dedupService.markSelected(chosen.traceRowId(), questionId,
+                        selection.fallback() ? "FALLBACK" : null);
+            }
+            dedupService.indexQuestion(userId, question, questionText);
 
             return new InterviewDetail.QuestionView(String.valueOf(questionId), seq,
                     InterviewQuestionType.VERBAL.name(),
@@ -260,6 +343,10 @@ public class InterviewTurnService {
                 sessionMapper.updateById(session);
             });
 
+            // 把本题得分回写到语义记忆，供后续出题去重使用
+            dedupService.updateScore(question.getId(), finalEvaluation.getScore(),
+                    finalEvaluation.getKnowledgePoints());
+
             // 评分已落库,画像/错题相关旁路已下线
             boolean codingPending = intValue(session.getCodingEnabled()) == 1
                     && completed == intValue(session.getQuestionCount()) - 1;
@@ -317,6 +404,20 @@ public class InterviewTurnService {
                 .orderByDesc("seq")
                 .last("LIMIT 1"));
         return last == null ? 1 : intValue(last.getSeq()) + 1;
+    }
+
+    /** 候选题目已经在非流式阶段生成，这里按块回放，保留面试间的打字效果 */
+    private static void streamText(String text, Consumer<String> onDelta) {
+        int step = 8;
+        for (int i = 0; i < text.length(); i += step) {
+            onDelta.accept(text.substring(i, Math.min(text.length(), i + step)));
+            try {
+                Thread.sleep(20);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+        }
     }
 
     private InterviewMessage newMessage(long questionId, int seq, String role, String type, String content) {

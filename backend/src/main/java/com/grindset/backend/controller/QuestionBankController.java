@@ -12,10 +12,12 @@ import com.grindset.backend.dto.QuestionBankDetail;
 import com.grindset.backend.dto.QuestionBankFacets;
 import com.grindset.backend.dto.QuestionBankView;
 import com.grindset.backend.dto.QuestionNeighbors;
+import com.grindset.backend.dto.SimilarQuestionItem;
 import com.grindset.backend.security.CurrentUser;
 import com.grindset.backend.security.LoginUser;
 import com.grindset.backend.service.CodingService;
 import com.grindset.backend.service.QuestionBankService;
+import com.grindset.backend.vector.QuestionVectorSearchService;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -35,6 +37,7 @@ import java.util.List;
  * GET  /api/questions/random         随机一题，可排除当前题
  * GET  /api/questions/{id}           题目详情 + 我的作答历史
  * GET  /api/questions/{id}/neighbors 默认排序下的前后相邻题
+ * GET  /api/questions/{id}/similar   向量检索的相似题（同判题形态）
  * GET  /api/questions/{id}/attempts  某道题的作答历史
  * POST /api/questions/{id}/attempts  提交作答，AI 评分
  * GET  /api/questions/{id}/coding    编程题详情（题面 + main 骨架 + 最近点评）
@@ -48,10 +51,13 @@ public class QuestionBankController {
 
     private final QuestionBankService questionBankService;
     private final CodingService codingService;
+    private final QuestionVectorSearchService vectorSearchService;
 
-    public QuestionBankController(QuestionBankService questionBankService, CodingService codingService) {
+    public QuestionBankController(QuestionBankService questionBankService, CodingService codingService,
+                                  QuestionVectorSearchService vectorSearchService) {
         this.questionBankService = questionBankService;
         this.codingService = codingService;
+        this.vectorSearchService = vectorSearchService;
     }
 
     @GetMapping
@@ -99,6 +105,13 @@ public class QuestionBankController {
     @GetMapping("/{id}/neighbors")
     public ApiResponse<QuestionNeighbors> neighbors(@PathVariable long id) {
         return ApiResponse.ok(questionBankService.neighbors(id));
+    }
+
+    /** 相似题目：向量召回 + 领域/知识点重排，只返回同一判题形态的题 */
+    @GetMapping("/{id}/similar")
+    public ApiResponse<List<SimilarQuestionItem>> similar(@PathVariable long id,
+                                                          @RequestParam(defaultValue = "5") int limit) {
+        return ApiResponse.ok(vectorSearchService.similar(id, limit));
     }
 
     @GetMapping("/{id}/attempts")

@@ -37,6 +37,7 @@ import {
   StatusBadge,
   TYPE_LABELS,
 } from '../components/questions/QuestionBadges'
+import SimilarQuestions from '../components/questions/SimilarQuestions'
 import { useVoiceInput } from '../hooks/useVoiceInput'
 
 const MAX_ANSWER_LENGTH = 4000
@@ -508,7 +509,14 @@ function QuestionDetailPage() {
 
             {tab === 'history' && <HistoryTab detail={detail} onAgain={startAgain} />}
             {tab === 'comments' && <CommentsTab />}
-            {tab === 'similar' && <SimilarTab />}
+            {tab === 'similar' && (
+              <SimilarQuestions
+                questionId={detail.id}
+                judgeMode="TEXT"
+                pathPrefix="/questions"
+                query={filterSearch}
+              />
+            )}
           </div>
 
           <nav className="mt-4 flex items-center justify-between gap-2">
@@ -750,17 +758,6 @@ function CommentsTab() {
         <p className="text-sm text-slate-500">还没有评论</p>
         <p className="mt-1 text-xs text-slate-400">评论功能上线后，这里会按时间展示大家的讨论。</p>
       </div>
-    </div>
-  )
-}
-
-function SimilarTab() {
-  return (
-    <div className="rounded-xl border border-dashed border-slate-200 bg-white px-5 py-10 text-center">
-      <p className="text-sm font-medium text-slate-600">相似题推荐</p>
-      <p className="mt-1 text-xs text-slate-400">
-        后续会按知识点/领域返回一组相似题，数量不固定，先占个位。
-      </p>
     </div>
   )
 }

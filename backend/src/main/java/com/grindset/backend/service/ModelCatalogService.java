@@ -126,6 +126,29 @@ public class ModelCatalogService {
         throw new BizException(ErrorCode.BAD_GATEWAY, "未配置可用的模型服务");
     }
 
+    /**
+     * 按 provider 取全部可用渠道 key，不校验 llm_models 白名单。
+     * 用于 embedding 这类不在对话模型目录里的模型，仍然复用同一套渠道地址和 key 池。
+     */
+    public List<LlmTarget> requireProviderTargets(String providerId) {
+        String id = providerId == null ? "" : providerId.strip();
+        if (id.isEmpty()) {
+            throw new BizException(ErrorCode.BAD_GATEWAY, "未配置向量模型渠道");
+        }
+        Catalog catalog = load();
+        List<LlmTarget> targets = new ArrayList<>();
+        for (CatalogChannel channel : catalog.channelsByProvider().getOrDefault(id, List.of())) {
+            for (KeyEntry key : channel.keys()) {
+                targets.add(new LlmTarget(id, channel.displayName(), channel.baseUrl(),
+                        key.apiKey(), key.id()));
+            }
+        }
+        if (targets.isEmpty()) {
+            throw new BizException(ErrorCode.BAD_GATEWAY, "向量模型渠道不可用,请检查 API Key");
+        }
+        return targets;
+    }
+
     /** 一个 key 一个候选目标:LlmRouter 会按顺序换 key 重试,所以这里不能提前合并 */
     private static List<LlmTarget> toTargets(List<CatalogChannel> channels,
                                              String providerId, String model) {

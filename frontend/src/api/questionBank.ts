@@ -187,6 +187,26 @@ export interface QuestionNeighbors {
   nextId: string | null
 }
 
+/** 相似题：向量召回 + 领域/知识点重排后的结果 */
+export interface SimilarQuestionItem {
+  id: string
+  title: string
+  domain: string
+  type: QuestionType
+  judgeMode: JudgeMode
+  difficulty: number
+  kpNames: string[]
+  sharedKpNames: string[]
+  score: number
+  reason: string
+}
+
+/** 相似题，默认只取前 5 条；只返回同一判题形态的题 */
+export async function getSimilarQuestions(id: string, limit = 5): Promise<SimilarQuestionItem[]> {
+  const res = await request(`/api/questions/${id}/similar?limit=${limit}`)
+  return unwrapJson<SimilarQuestionItem[]>(res, '加载相似题失败')
+}
+
 /** 默认排序下当前题的前后相邻题,用于连续刷题 */
 export async function getQuestionNeighbors(id: string): Promise<QuestionNeighbors> {
   const res = await request(`/api/questions/${id}/neighbors`)

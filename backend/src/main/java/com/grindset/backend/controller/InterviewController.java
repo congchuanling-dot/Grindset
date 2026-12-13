@@ -13,7 +13,9 @@ import com.grindset.backend.dto.InterviewCodingView;
 import com.grindset.backend.dto.InterviewDetail;
 import com.grindset.backend.dto.InterviewPlanPreview;
 import com.grindset.backend.dto.InterviewPlanRequest;
+import com.grindset.backend.dto.InterviewStats;
 import com.grindset.backend.dto.InterviewSummary;
+import com.grindset.backend.dto.PageResult;
 import com.grindset.backend.llm.LlmException;
 import com.grindset.backend.security.CurrentUser;
 import com.grindset.backend.security.LoginUser;
@@ -24,6 +26,7 @@ import com.grindset.backend.service.interview.InterviewSessionService;
 import com.grindset.backend.service.interview.InterviewTurnService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -35,6 +38,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
+import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
 
@@ -97,9 +101,33 @@ public class InterviewController {
     }
 
     @GetMapping
-    public ApiResponse<List<InterviewSummary>> list(@AuthenticationPrincipal LoginUser loginUser,
-                                                    @RequestParam(required = false) List<Long> resumeIds) {
-        return ApiResponse.ok(sessionService.list(CurrentUser.requireId(loginUser), resumeIds));
+    public ApiResponse<PageResult<InterviewSummary>> list(
+            @AuthenticationPrincipal LoginUser loginUser,
+            @RequestParam(required = false) List<Long> resumeIds,
+            @RequestParam(required = false) Integer status,
+            @RequestParam(required = false) String keyword,
+            @RequestParam(required = false) Integer minScore,
+            @RequestParam(required = false) Integer maxScore,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
+            @RequestParam(defaultValue = "createdAt_desc") String sort,
+            @RequestParam(defaultValue = "1") int page,
+            @RequestParam(defaultValue = "10") int size) {
+        return ApiResponse.ok(sessionService.list(CurrentUser.requireId(loginUser), resumeIds, status,
+                keyword, minScore, maxScore, from, to, sort, page, size));
+    }
+
+    /** 面试档案统计：概览、分数趋势、维度平均、高频弱项 */
+    @GetMapping("/stats")
+    public ApiResponse<InterviewStats> stats(@AuthenticationPrincipal LoginUser loginUser) {
+        return ApiResponse.ok(sessionService.stats(CurrentUser.requireId(loginUser)));
+    }
+
+    /** 复用原场配置再开一场 */
+    @PostMapping("/{id}/retry")
+    public ApiResponse<InterviewDetail> retry(@AuthenticationPrincipal LoginUser loginUser,
+                                              @PathVariable long id) {
+        return ApiResponse.ok(sessionService.retry(CurrentUser.requireId(loginUser), id));
     }
 
     @GetMapping("/{id}")
