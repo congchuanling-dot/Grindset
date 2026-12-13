@@ -1,4 +1,5 @@
 import {
+  CalendarCheck,
   FileUp,
   Gauge,
   History,
@@ -21,6 +22,7 @@ const navItems = [
   { to: '/', label: 'AI 助手', icon: MessageSquare, end: true },
   { to: '/resume', label: '上传简历', icon: FileUp },
   { to: '/questions', label: '题库', icon: Library },
+  { to: '/plan', label: '学习计划', icon: CalendarCheck },
   { to: '/training', label: '弱项训练', icon: Target },
   { to: '/interview', label: 'AI 面试', icon: Mic },
   { to: '/records', label: '面试记录', icon: History },

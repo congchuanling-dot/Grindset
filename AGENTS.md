@@ -87,6 +87,12 @@ mysql -uroot -p123456 < sql/022_interview_jd.sql
 mysql -uroot -p123456 < sql/023_weakness_training.sql
 mysql -uroot -p123456 < sql/024_training_v2.sql
 mysql -uroot -p123456 < sql/025_coding_hotlist.sql
+mysql -uroot -p123456 < sql/026_interview_history.sql
+mysql -uroot -p123456 < sql/027_interview_dedup.sql
+mysql -uroot -p123456 < sql/028_interview_dedup_policy.sql
+mysql -uroot -p123456 < sql/029_study_plan.sql
+mysql -uroot -p123456 < sql/030_study_plan_topic.sql
+mysql -uroot -p123456 < sql/031_study_plan_feedback.sql
 ```
 
 大模型渠道/模型/密钥表不在 `sql/` 下，需要额外执行（**必须带 utf8mb4 参数**，否则中文展示名会乱码）：
@@ -232,6 +238,7 @@ npm run dev
 | `/questions/:id` | `QuestionDetailPage` | 问答题详情（右侧内容区） |
 | `/questions/coding` | `CodingListPage` | 编程题列表（左筛选 + 右表格） |
 | `/questions/coding/:id` | `CodingWorkspace` | 编程题工作台：题面 + 编辑器左右分栏 |
+| `/plan` | `StudyPlanPage` | 学习计划：目标设置、今日任务、完整日程 |
 | `/interview` | `InterviewPage` | 面试配置入口（简历、岗位、轮次、风格、题数） |
 | `/interview/:sessionId` | `InterviewRoomPage` | 全屏面试间：自己摄像头 + VRM 面试官，语音对话，不套 AppLayout |
 | `/records` | `InterviewRecordsPage` | 面试记录列表、按简历筛选、删除 |
@@ -301,6 +308,33 @@ npm run dev
 - 每次运行起一次性 Docker 容器，断网，限制 CPU/内存/PID，超时即杀
 - 同一用户同一时刻只允许一个运行/点评任务，否则 429
 - 点评结果只回写做题进度（`user_question_progress`），不做跨题聚合统计
+
+### 6.5 学习计划
+
+`StudyPlanController → StudyPlanService → StudyPlanPlanner / StudyPlanLlmService`
+
+两种模式，同一套表与页面：
+
+- **TOPIC 按主题学**（主场景）：用户输入主题（如 Redis）与天数，模型生成课程大纲 → 每天一篇讲义 + 题库召回题 + AI 现场出的题
+  - 大纲由 `/preview` 生成并原样返回，创建时回传 `outline` 可避免重复调用模型；不传则重新生成
+  - 讲义按知识点分节（结论 / 大白话解释 / 生活类比 / 真实命令示例 / 常见坑 / 面试答法）+ 3 个自检问题，每天单独一次模型调用，单天失败只跳过那天
+  - 讲义生成前会从题库取该主题真实问法与参考答案作为素材，降低模型编造
+  - 每天固定一条 `LESSON` 讲义任务；题库按「当天知识点命中 → 同领域 → 难度贴合」召回，AI 题兜底覆盖题库没有的问法
+  - 大纲标 `coding=true` 的天会补一道可手写的编码练习；模型没给题时用当日知识点兜底一道自测题，保证每天都有 AI 环节
+  - 主题模式天数上限由 `app.study-plan.topic-max-days` 控制（默认 14）
+- **WEAK 按弱项补**：按掌握度与错题选题，规则同旧版；可用 `rebalance` 按完成率重排
+
+任务类型：`LESSON` 讲义 / `QUESTION` 题库题 / `AI_QUESTION` AI 题 / `CODING` 编程题。休息日不落 `study_plan_day`。
+
+完成度不靠打卡：
+
+- 题库题：读取计划时按 `question_attempts` 当天的作答记录自动回写，题库作答与编程点评都算
+- AI 题：`POST /{id}/tasks/{taskId}/answer` 提交后由 `TrainingLlmService.evaluate` 批改，写入得分/点评/遗漏要点并回写知识点掌握度
+- 编码练习：`POST /{id}/tasks/{taskId}/run` 自由运行，`answer` 带 `language` 提交后先跑代码、再由 `StudyPlanLlmService.codeReview` 批改，运行输出与批改结果存入 `feedback_json`
+- 讲义：`POST /{id}/tasks/{taskId}/complete` 手动标记（阅读类无法自动判定）
+- 前端复用题库组件：`AnswerEditor` / `AnswerResultCard` / `CodeEditorPanel`，计划页与题库页交互保持一致
+
+模型职责只有内容生成（课程大纲、AI 题、弱项模式的一句理由），排期与完成判定都在规则层；AI 出题失败会降级为题库 + 兜底自测题，不阻断创建。
 
 ## 7. 接口清单
 
@@ -401,6 +435,20 @@ npm run dev
 | GET | `/mistakes` | 错题本；可选 `status` |
 | POST | `/mistakes/retrain` | 创建错题重练会话 |
 
+### 学习计划 `/api/study-plans`
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| POST | `/preview` | 创建前预览：TOPIC 返回课程大纲（每日知识点与讲义），WEAK 返回推荐周期与题量 |
+| POST | `/` | 生成计划 `{planType:"TOPIC|WEAK", topic?, position?, company?, targetDate?, days?, dailyMinutes?, weekDays?, outline?, recommended?}` |
+| GET | `/current` | 最近一份未放弃的计划（含已结束），返回今日任务与全部日程 |
+| GET | `/{id}` | 计划详情 |
+| POST | `/{id}/tasks/{taskId}/answer` | AI 题作答 `{answer, language?}`，AI 批改后回写完成 |
+| POST | `/{id}/tasks/{taskId}/run` | 计划内编码练习自由运行 `{language, code}`，只返回控制台输出 |
+| POST | `/{id}/tasks/{taskId}/complete` | 讲义标记完成 |
+| POST | `/{id}/rebalance` | 按最近完成率重排今天及以后（仅 WEAK，低于 60% 自动减量） |
+| DELETE | `/{id}` | 放弃计划 |
+
 ### 管理接口（需要 `X-Admin-Token`，不需要 JWT）
 
 | 方法 | 路径 | 说明 |
@@ -446,6 +494,9 @@ npm run dev
 | `023_weakness_training.sql` | `interview_weakness`、`user_kp_mastery`、`user_kp_mastery_log`、`training_plan`、`training_plan_item` | 弱项诊断、知识点掌握度、训练计划与训练题 |
 | `024_training_v2.sql` | 维度/阶段列、`training_mistake`、`user_dimension_mastery`、`training_mastery_snapshot` | 五维能力、错题本、成长快照 |
 | `025_coding_hotlist.sql` | `question_bank` 扩展列（`leetcode_no`/`leetcode_slug`/`tags`/`companies`/`hot_score`/`last_asked_at`） | 编程题 Hot100 / 剑指 Offer / CodeTop 公司分类与常考热度 |
+| `029_study_plan.sql` | `study_plan`、`study_plan_day`、`study_plan_task` | 学习计划：目标周期、每日安排、每日刷题任务 |
+| `030_study_plan_topic.sql` | 计划类型/主题、每日知识点与讲义、AI 题快照与作答结果 | 主题课程模式（Redis 5 天课等） |
+| `031_study_plan_feedback.sql` | `study_plan_task.feedback_json` | 问答/编程批改结果与运行输出快照 |
 | `010_oauth_client_schema.sql` | `oauth_client_config` | 第三方登录客户端凭证（secret 加密存储） |
 | `011_agent_chat_schema.sql` | `agent_conversations`、`agent_messages` | 首页 Agent 会话与完整消息流（可重放、可恢复） |
 | `012_resume_original_schema.sql` | `resumes.original_object_key` | 简历原件在 OSS 中的对象 key |

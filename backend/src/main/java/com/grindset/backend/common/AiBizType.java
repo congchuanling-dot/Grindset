@@ -18,6 +18,7 @@ public enum AiBizType {
     INTERVIEW_REPORT("面试复盘"),
     TRAINING_PLAN("弱项训练计划"),
     TRAINING_EVALUATION("弱项训练评分"),
+    STUDY_PLAN("学习计划理由"),
     BANK_EVALUATION("题库评分"),
     BANK_CODING_REVIEW("题库代码点评"),
     RESUME_PARSE("简历解析");

@@ -9,6 +9,7 @@ import InterviewRecordsPage from './pages/InterviewRecordsPage'
 import InterviewReviewPage from './pages/InterviewReviewPage'
 import LoginPage from './pages/LoginPage'
 import InterviewRoomPage from './pages/InterviewRoomPage'
+import StudyPlanPage from './pages/plan/StudyPlanPage'
 import QuestionDetailPage from './pages/QuestionDetailPage'
 import CodingListPage from './pages/questions/CodingListPage'
 import CodingWorkspacePage from './pages/questions/CodingWorkspacePage'
@@ -52,6 +53,9 @@ function App() {
         </Route>
         {/* 编程题工作台占满右侧,不显示题库左侧列表 */}
         <Route path="/questions/coding/:id" element={<CodingWorkspacePage />} />
+
+        {/* 学习计划:定目标后排好每天刷哪几道题 */}
+        <Route path="/plan" element={<StudyPlanPage />} />
 
         {/* 弱项训练:能力仪表盘 + 沉浸式训练 */}
         <Route path="/training" element={<TrainingDashboardPage />} />

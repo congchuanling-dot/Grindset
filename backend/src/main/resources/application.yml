@@ -162,6 +162,20 @@ app:
       ema-alpha: ${TRAINING_MASTERY_EMA_ALPHA:0.3}
       retest-alpha: ${TRAINING_MASTERY_RETEST_ALPHA:0.5}
 
+  # 学习计划：规则排期 + 模型只写每日理由
+  study-plan:
+    enabled: ${STUDY_PLAN_ENABLED:true}
+    default-daily-minutes: ${STUDY_PLAN_DAILY_MINUTES:40}
+    min-daily-minutes: 15
+    max-daily-minutes: 180
+    default-week-days: ${STUDY_PLAN_WEEK_DAYS:5}
+    max-days: ${STUDY_PLAN_MAX_DAYS:60}
+    topic-max-days: ${STUDY_PLAN_TOPIC_MAX_DAYS:14}
+    max-active-plans: 1
+    minutes-per-question: 6
+    minutes-per-coding: 20
+    reason-enabled: ${STUDY_PLAN_REASON_ENABLED:true}
+
   # 语音识别(豆包/火山引擎流式 ASR)。
   # api-key 只在后端使用;浏览器带自己的 access token 连 /api/asr/stream,
   # 由后端代为连接火山引擎。没有配置 api-key 时连接会返回明确错误。

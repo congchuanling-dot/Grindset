@@ -1,18 +1,15 @@
 import { errMessage } from '../utils/error'
 import {
   AlertCircle,
-  CheckCircle2,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   ChevronUp,
   Loader2,
-  Send,
   Shuffle,
   Sparkles,
-  Trash2,
 } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import {
   Link,
   Navigate,
@@ -31,14 +28,14 @@ import {
   type QuestionNeighbors,
 } from '../api/questionBank'
 import MarkdownContent from '../components/MarkdownContent'
-import VoiceInputButton from '../components/VoiceInputButton'
+import AnswerEditor from '../components/questions/AnswerEditor'
+import AnswerResultCard from '../components/questions/AnswerResultCard'
 import {
   DifficultyBadge,
   StatusBadge,
   TYPE_LABELS,
 } from '../components/questions/QuestionBadges'
 import SimilarQuestions from '../components/questions/SimilarQuestions'
-import { useVoiceInput } from '../hooks/useVoiceInput'
 
 const MAX_ANSWER_LENGTH = 4000
 
@@ -78,39 +75,18 @@ function QuestionDetailPage() {
   const [result, setResult] = useState<QuestionAttemptResult | null>(null)
   const [showReference, setShowReference] = useState(false)
   const [randomizing, setRandomizing] = useState(false)
-  const [draftSaved, setDraftSaved] = useState(false)
-  const [voiceError, setVoiceError] = useState('')
-  const textareaRef = useRef<HTMLTextAreaElement>(null)
-  const skipSaveRef = useRef(true)
-  const voiceBaseRef = useRef('')
-
-  // 语音结果整段覆盖追加:录音前记下已有草稿,识别过程中在它后面追加
-  const voice = useVoiceInput({
-    maxSeconds: 180,
-    onPartial: (text) => setAnswer((voiceBaseRef.current + text).slice(0, MAX_ANSWER_LENGTH)),
-    onFinal: (text) => {
-      setAnswer((voiceBaseRef.current + text).slice(0, MAX_ANSWER_LENGTH))
-      textareaRef.current?.focus()
-    },
-    onError: setVoiceError,
-  })
-  const voiceRef = useRef(voice)
-  voiceRef.current = voice
 
   useEffect(() => {
     if (!id) return
     let cancelled = false
-    // 切题时停止正在进行的录音,避免识别结果写进下一题
-    voiceRef.current.cancel()
-    skipSaveRef.current = true
+    // 切题时重置作答与结果
     setLoading(true)
     setLoadError(null)
     setResult(null)
     setSubmitError(null)
     setShowReference(false)
     setNeighbors(null)
-    setDraftSaved(false)
-    setAnswer(localStorage.getItem(draftKey(id)) ?? '')
+    setAnswer('')
 
     Promise.all([
       getQuestionDetail(id),
@@ -128,30 +104,10 @@ function QuestionDetailPage() {
         if (!cancelled) setLoading(false)
       })
 
-    // 等恢复草稿的这次渲染结束后再开启自动保存,避免空值把草稿清掉
-    const timer = window.setTimeout(() => {
-      skipSaveRef.current = false
-    }, 0)
     return () => {
       cancelled = true
-      window.clearTimeout(timer)
     }
   }, [id])
-
-  useEffect(() => {
-    if (!id || skipSaveRef.current) return
-    setDraftSaved(false)
-    const timer = window.setTimeout(() => {
-      if (answer.trim()) {
-        localStorage.setItem(draftKey(id), answer)
-        setDraftSaved(true)
-      } else {
-        localStorage.removeItem(draftKey(id))
-        setDraftSaved(false)
-      }
-    }, 400)
-    return () => window.clearTimeout(timer)
-  }, [answer, id])
 
   function changeTab(next: DetailTab) {
     const nextParams = new URLSearchParams(searchParams)
@@ -163,24 +119,11 @@ function QuestionDetailPage() {
     setSearchParams(nextParams, { replace: true })
   }
 
-  function handleVoiceToggle() {
-    if (voice.state === 'idle') {
-      setVoiceError('')
-      voiceBaseRef.current = answer
-      void voice.start()
-    } else if (voice.state === 'recording') {
-      void voice.stop()
-    }
-  }
-
   async function submit() {
     if (!id) return
     const text = answer.trim()
     if (text.length < 10 || submitting) return
 
-    // 提交时停止录音,避免识别结果回填到已经提交的内容里
-    voice.cancel()
-    setVoiceError('')
     setSubmitting(true)
     setSubmitError(null)
     try {
@@ -188,8 +131,6 @@ function QuestionDetailPage() {
       setResult(submitted)
       setShowReference(true)
       setAnswer('')
-      setDraftSaved(false)
-      localStorage.removeItem(draftKey(id))
       // 刷新详情以更新做题进度和历史作答
       try {
         setDetail(await getQuestionDetail(id))
@@ -204,14 +145,10 @@ function QuestionDetailPage() {
   }
 
   function again() {
-    voice.cancel()
     setResult(null)
     setAnswer('')
     setSubmitError(null)
     setShowReference(false)
-    setDraftSaved(false)
-    if (id) localStorage.removeItem(draftKey(id))
-    setTimeout(() => textareaRef.current?.focus(), 0)
   }
 
   function startAgain() {
@@ -323,186 +260,49 @@ function QuestionDetailPage() {
 
                 {result ? (
                   <div className="mt-3 space-y-3">
-                    <section className="rounded-xl border border-slate-200 bg-white px-4 py-4 md:px-5">
-                      <div className="flex items-center gap-3">
-                        <span className={`text-4xl font-semibold leading-none ${scoreClass(result.score)}`}>
-                          {result.score}
-                        </span>
-                        <span className="text-xs text-slate-400">/ 5 分</span>
-                        <span
-                          className={`ml-auto rounded-full px-2 py-0.5 text-xs ${
-                            result.status === 'WRONG'
-                              ? 'bg-rose-50 text-rose-600'
-                              : 'bg-brand-50 text-brand-700'
-                          }`}
-                        >
-                          {result.status === 'WRONG' ? '已收入错题本' : '已掌握'}
-                        </span>
-                      </div>
-
-                      {result.comment && (
-                        <div className="mt-3">
-                          <p className="text-xs font-medium text-slate-500">点评</p>
-                          <MarkdownContent content={result.comment} className="mt-0.5" />
-                        </div>
-                      )}
-                      {result.suggestion && (
-                        <div className="mt-2">
-                          <p className="text-xs font-medium text-slate-500">建议</p>
-                          <MarkdownContent content={result.suggestion} className="mt-0.5" />
-                        </div>
-                      )}
-
-                      <div className="mt-3 grid gap-3 md:grid-cols-2">
-                        <PointList
-                          title="命中的要点"
-                          points={result.hitPoints}
-                          tone="brand"
-                          empty="这次没有识别到明显命中的要点"
-                        />
-                        <PointList
-                          title="遗漏的要点"
-                          points={result.missedPoints}
-                          tone="amber"
-                          empty="没有明显遗漏，继续保持"
-                        />
-                      </div>
-                    </section>
-
-                    <ReferenceCard
-                      referenceAnswer={result.referenceAnswer}
-                      keyPoints={result.keyPoints}
-                      open={showReference}
-                      onToggle={() => setShowReference((prev) => !prev)}
+                    <AnswerResultCard
+                      result={{
+                        score: result.score,
+                        hitPoints: result.hitPoints,
+                        missedPoints: result.missedPoints,
+                        comment: result.comment,
+                        suggestion: result.suggestion,
+                        referenceAnswer: result.referenceAnswer,
+                        keyPoints: result.keyPoints,
+                      }}
+                      onAgain={again}
                     />
 
-                    <div className="flex justify-end gap-2">
+                    <div className="flex justify-end">
                       <Link
                         to={`/questions${filterSearch ? `?${filterSearch}` : ''}`}
                         className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-sm text-slate-600 transition hover:bg-slate-50"
                       >
                         返回题库
                       </Link>
-                      <button
-                        type="button"
-                        onClick={again}
-                        className="rounded-lg bg-brand-600 px-3.5 py-1.5 text-sm font-medium text-white transition hover:bg-brand-700"
-                      >
-                        再答一次
-                      </button>
                     </div>
                   </div>
                 ) : (
-                  <section className="mt-3 overflow-hidden rounded-xl border border-slate-200 bg-white">
+                  <div className="mt-3 space-y-3">
                     {detail.referenceAnswer && (
-                      <div className="px-4 pt-4 md:px-5">
-                        <ReferenceCard
-                          referenceAnswer={detail.referenceAnswer}
-                          keyPoints={detail.keyPoints}
-                          open={showReference}
-                          onToggle={() => setShowReference((prev) => !prev)}
-                        />
-                      </div>
-                    )}
-
-                    <div className="flex items-center justify-between gap-2 px-4 py-2.5 md:px-5">
-                      <p className="flex items-center gap-1.5 text-sm font-medium text-slate-700">
-                        <Sparkles size={15} className="text-brand-600" />
-                        我的回答
-                      </p>
-                      <div className="flex items-center gap-2">
-                        {voice.state === 'recording' && (
-                          <span className="hidden text-xs text-rose-500 sm:inline">正在听你说…</span>
-                        )}
-                        <span className="text-xs tabular-nums text-slate-400">
-                          {answer.length} / {MAX_ANSWER_LENGTH}
-                        </span>
-                        <VoiceInputButton
-                          state={voice.state}
-                          seconds={voice.seconds}
-                          disabled={submitting}
-                          onClick={handleVoiceToggle}
-                        />
-                      </div>
-                    </div>
-
-                    <div className="px-4 pb-4 md:px-5">
-                      <p className="text-xs text-slate-400">
-                        按自己的理解写完整，也可以点麦克风直接说，提交后 AI 对照参考答案给出评分和命中/遗漏要点。
-                      </p>
-
-                      {voiceError && <p className="mt-1 text-xs text-rose-600">{voiceError}</p>}
-
-                      {submitError && (
-                        <div className="mt-2 flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
-                          <AlertCircle size={14} className="mt-0.5 shrink-0" />
-                          <span>{submitError}</span>
-                        </div>
-                      )}
-
-                      <textarea
-                        ref={textareaRef}
-                        value={answer}
-                        maxLength={MAX_ANSWER_LENGTH}
-                        onChange={(e) => setAnswer(e.target.value)}
-                        onKeyDown={(e) => {
-                          if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-                            e.preventDefault()
-                            void submit()
-                          }
-                        }}
-                        rows={10}
-                        className="mt-2 w-full resize-y rounded-xl border border-slate-200 px-3 py-2.5 text-sm leading-6 text-slate-700 outline-none transition focus:border-brand-400"
-                        placeholder={
-                          voice.state === 'recording'
-                            ? '正在听你说…'
-                            : '先讲核心结论，再补充原理和细节…'
-                        }
+                      <ReferenceCard
+                        referenceAnswer={detail.referenceAnswer}
+                        keyPoints={detail.keyPoints}
+                        open={showReference}
+                        onToggle={() => setShowReference((prev) => !prev)}
                       />
-
-                      <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
-                        <span className="text-xs text-slate-400">
-                          至少 10 字 · Ctrl / ⌘ + Enter 提交 ·{' '}
-                          {draftSaved ? (
-                            <span className="text-brand-600">草稿已保存</span>
-                          ) : (
-                            '草稿自动保存'
-                          )}
-                        </span>
-                        <div className="flex items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              voice.cancel()
-                              setAnswer('')
-                              setDraftSaved(false)
-                              setVoiceError('')
-                              if (id) localStorage.removeItem(draftKey(id))
-                              textareaRef.current?.focus()
-                            }}
-                            disabled={!answer}
-                            className="flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs text-slate-500 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:text-slate-300"
-                          >
-                            <Trash2 size={13} />
-                            清空
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void submit()}
-                            disabled={answer.trim().length < 10 || submitting}
-                            className="flex items-center gap-1.5 rounded-lg bg-brand-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-brand-700 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-400"
-                          >
-                            {submitting ? (
-                              <Loader2 size={14} className="animate-spin" />
-                            ) : (
-                              <Send size={14} />
-                            )}
-                            {submitting ? 'AI 批改中…' : '提交作答'}
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-                  </section>
+                    )}
+                    <AnswerEditor
+                      value={answer}
+                      onChange={setAnswer}
+                      onSubmit={() => void submit()}
+                      submitting={submitting}
+                      error={submitError}
+                      draftKey={id ? draftKey(id) : undefined}
+                      maxLength={MAX_ANSWER_LENGTH}
+                      rows={10}
+                    />
+                  </div>
                 )}
               </>
             )}
@@ -758,45 +558,6 @@ function CommentsTab() {
         <p className="text-sm text-slate-500">还没有评论</p>
         <p className="mt-1 text-xs text-slate-400">评论功能上线后，这里会按时间展示大家的讨论。</p>
       </div>
-    </div>
-  )
-}
-
-function PointList({
-  title,
-  points,
-  tone,
-  empty,
-}: {
-  title: string
-  points: string[]
-  tone: 'brand' | 'amber'
-  empty: string
-}) {
-  const toneClass = tone === 'brand' ? 'border-brand-100 bg-brand-50/60' : 'border-amber-100 bg-amber-50/60'
-  const iconClass = tone === 'brand' ? 'text-brand-600' : 'text-amber-600'
-  return (
-    <div className={`rounded-lg border px-3 py-2 ${toneClass}`}>
-      <p className="flex items-center gap-1 text-xs font-medium text-slate-600">
-        {tone === 'brand' ? (
-          <CheckCircle2 size={12} className={iconClass} />
-        ) : (
-          <AlertCircle size={12} className={iconClass} />
-        )}
-        {title}
-      </p>
-      {points.length === 0 ? (
-        <p className="mt-1 text-xs text-slate-400">{empty}</p>
-      ) : (
-        <ul className="mt-1 space-y-1">
-          {points.map((point) => (
-            <li key={point} className="flex gap-1 text-xs leading-5 text-slate-600">
-              <span className={iconClass}>·</span>
-              {point}
-            </li>
-          ))}
-        </ul>
-      )}
     </div>
   )
 }

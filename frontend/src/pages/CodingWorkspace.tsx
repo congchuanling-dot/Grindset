@@ -1,21 +1,5 @@
 import { errMessage } from '../utils/error'
-import Editor, { loader } from '@monaco-editor/react'
-import {
-  AlertCircle,
-  ArrowLeft,
-  CheckCircle2,
-  Clock,
-  ExternalLink,
-  FileText,
-  Lightbulb,
-  Loader2,
-  Play,
-  Sparkles,
-  Terminal,
-  XCircle,
-} from 'lucide-react'
-import * as monaco from 'monaco-editor'
-import editorWorker from 'monaco-editor/editor/editor.worker?worker'
+import { AlertCircle, ArrowLeft, Clock, ExternalLink, FileText, Lightbulb, Loader2 } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
@@ -29,29 +13,12 @@ import {
   type CodingDetail,
   type CodingReviewResult,
   type CodingReviewView,
-  type FreeRunStatus,
   type QuestionStatus,
 } from '../api/questionBank'
 import MarkdownContent from '../components/MarkdownContent'
+import CodeEditorPanel from '../components/questions/CodeEditorPanel'
 import { difficultyClass, difficultyLabel } from '../components/questions/QuestionBadges'
 import SimilarQuestions from '../components/questions/SimilarQuestions'
-
-// 用本地打包的 monaco，避免编辑器依赖外部 CDN
-self.MonacoEnvironment = { getWorker: () => new editorWorker() }
-loader.config({ monaco })
-
-const LANGUAGE_LABELS: Record<CodeLanguage, string> = {
-  JAVA: 'Java',
-  PYTHON: 'Python',
-}
-
-const RUN_STATUS_LABELS: Record<FreeRunStatus, string> = {
-  SUCCESS: '运行成功',
-  COMPILE_ERROR: '编译错误',
-  RUNTIME_ERROR: '运行错误',
-  TIME_LIMIT_EXCEEDED: '超出时间限制',
-  SYSTEM_ERROR: '系统错误',
-}
 
 const PROGRESS_LABELS: Record<QuestionStatus, string> = {
   TODO: '未作答',
@@ -141,9 +108,7 @@ function CodingWorkspace({ questionId }: CodingWorkspaceProps) {
       const result = await reviewCode(questionId, language, code)
       setReviewResult(result)
       setRunResult(null)
-      setDetail((prev) => (prev
-        ? { ...prev, status: result.progressStatus }
-        : prev))
+      setDetail((prev) => (prev ? { ...prev, status: result.progressStatus } : prev))
       setReviews((prev) => [
         {
           id: result.createdAt ?? String(Date.now()),
@@ -276,7 +241,17 @@ function CodingWorkspace({ questionId }: CodingWorkspaceProps) {
                   </p>
                   <div className="mt-2 space-y-1.5">
                     {reviews.map((item) => (
-                      <ReviewRow key={item.id} item={item} />
+                      <div key={item.id} className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5">
+                        <div className="flex items-center gap-2">
+                          <span className="rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-700">
+                            {item.score} / 5
+                          </span>
+                          <span className="ml-auto text-[11px] text-slate-400">{item.createdAt ?? ''}</span>
+                        </div>
+                        {item.comment && (
+                          <p className="mt-1 text-[11px] leading-5 text-slate-600">{item.comment}</p>
+                        )}
+                      </div>
                     ))}
                   </div>
                 </div>
@@ -285,89 +260,38 @@ function CodingWorkspace({ questionId }: CodingWorkspaceProps) {
           </section>
 
           {/* 右侧:编辑器 + 操作 + 结果 */}
-          <section className="flex min-h-0 flex-col overflow-hidden rounded-xl border border-slate-200 bg-white">
-            <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-slate-200 px-3 py-2">
-              <select
-                value={language}
-                onChange={(e) => setLanguage(e.target.value as CodeLanguage)}
-                className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs text-slate-700 outline-none focus:border-brand-400"
-              >
-                {(Object.keys(LANGUAGE_LABELS) as CodeLanguage[]).map((lang) => (
-                  <option key={lang} value={lang}>
-                    {LANGUAGE_LABELS[lang]}
-                  </option>
-                ))}
-              </select>
-
-              <span className="text-[11px] text-slate-400">
-                {language === 'JAVA'
-                  ? 'Main.java · 完整程序，自己构造输入'
-                  : 'main.py · 完整程序，自己构造输入'}
-              </span>
-
-              <div className="ml-auto flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => void run()}
-                  disabled={running || reviewing}
-                  className="flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-600 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:text-slate-300"
-                >
-                  {running ? <Loader2 size={13} className="animate-spin" /> : <Play size={13} />}
-                  运行
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void review()}
-                  disabled={running || reviewing}
-                  className="flex items-center gap-1.5 rounded-lg bg-brand-600 px-3.5 py-1.5 text-xs font-medium text-white transition hover:bg-brand-700 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-400"
-                >
-                  {reviewing ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />}
-                  {reviewing ? '点评中…' : 'AI 点评'}
-                </button>
-              </div>
-            </div>
-
-            <div className="min-h-[280px] flex-1">
-              <Editor
-                height="100%"
-                language={language === 'JAVA' ? 'java' : 'python'}
-                theme="vs-dark"
-                value={code}
-                onChange={(value) => changeCode(value ?? '')}
-                options={{
-                  fontSize: 13,
-                  minimap: { enabled: false },
-                  scrollBeyondLastLine: false,
-                  tabSize: 4,
-                  automaticLayout: true,
-                  wordWrap: 'on',
-                  padding: { top: 10 },
-                }}
-              />
-            </div>
-
-            <div className="max-h-[46%] shrink-0 overflow-y-auto border-t border-slate-200 px-3 py-2">
-              {actionError && (
-                <div className="mb-2 flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
-                  <AlertCircle size={14} className="mt-0.5 shrink-0" />
-                  <span>{actionError}</span>
-                </div>
-              )}
-              {reviewResult ? (
-                <ReviewResultView result={reviewResult} />
-              ) : runResult ? (
-                <ConsoleView result={runResult} />
-              ) : (
-                <p className="py-2 text-[11px] text-slate-400">
-                  点「运行」执行代码并查看控制台输出；点「AI 点评」会请求大模型检查逻辑与边界，并记录做题进度。
-                </p>
-              )}
-            </div>
-          </section>
+          <CodeEditorPanel
+            language={language}
+            onLanguageChange={setLanguage}
+            code={code}
+            onCodeChange={changeCode}
+            onRun={() => void run()}
+            onReview={() => void review()}
+            running={running}
+            reviewing={reviewing}
+            error={actionError}
+            consoleResult={runResult}
+            result={reviewResult ? toAnswerResult(reviewResult) : null}
+          />
         </div>
       )}
     </div>
   )
+}
+
+function toAnswerResult(result: CodingReviewResult) {
+  return {
+    score: result.score,
+    hitPoints: result.hitPoints,
+    missedPoints: result.missedPoints,
+    comment: result.comment,
+    suggestion: result.suggestion,
+    runStatus: result.runStatus,
+    stdout: result.stdout,
+    stderr: result.stderr,
+    exitCode: result.exitCode,
+    runtimeMs: result.runtimeMs,
+  }
 }
 
 /**
@@ -382,143 +306,10 @@ function normalizeQuestionContent(content: string): string {
       const isFence = /^\s*```/.test(line)
       if (isFence) inFence = !inFence
       if (inFence || isFence || !line.trim()) return line
-      // 标题、列表、表格、引用本身就是块级语法,不需要硬换行
       if (/^\s*(#{1,6}\s|[-*+]\s|\d+\.\s|\||>)/.test(line)) return line
       return `${line}  `
     })
     .join('\n')
-}
-
-function ReviewResultView({ result }: { result: CodingReviewResult }) {
-  return (
-    <div>
-      <div className="flex flex-wrap items-center gap-2">
-        <RunStatusChip status={result.runStatus} />
-        <span className="text-[11px] text-slate-500">{PROGRESS_LABELS[result.progressStatus]}</span>
-        {result.runtimeMs > 0 && (
-          <span className="text-[11px] text-slate-400">{result.runtimeMs}ms</span>
-        )}
-        <span className="ml-auto rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-700">
-          AI 评分 {result.score} / 5
-        </span>
-      </div>
-
-      {result.comment && (
-        <p className="mt-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700">
-          {result.comment}
-        </p>
-      )}
-
-      <div className="mt-2 grid gap-2 md:grid-cols-2">
-        <PointList
-          title="已处理"
-          tone="ok"
-          points={result.hitPoints}
-          empty="模型暂未识别到明确的亮点"
-        />
-        <PointList
-          title="需要注意的边界 / 风险"
-          tone="warn"
-          points={result.missedPoints}
-          empty="没有发现明显的遗漏边界"
-        />
-      </div>
-
-      {result.suggestion && (
-        <p className="mt-2 flex items-start gap-1.5 rounded-lg border border-brand-100 bg-brand-50/50 px-3 py-2 text-xs text-brand-800">
-          <Lightbulb size={13} className="mt-0.5 shrink-0" />
-          <span>{result.suggestion}</span>
-        </p>
-      )}
-
-      <ConsoleView result={result} />
-    </div>
-  )
-}
-
-function PointList({
-  title,
-  tone,
-  points,
-  empty,
-}: {
-  title: string
-  tone: 'ok' | 'warn'
-  points: string[]
-  empty: string
-}) {
-  const toneClass = tone === 'ok' ? 'text-brand-700' : 'text-amber-700'
-  const Icon = tone === 'ok' ? CheckCircle2 : XCircle
-  return (
-    <div className="rounded-lg border border-slate-200 px-3 py-2">
-      <p className={`flex items-center gap-1 text-[11px] font-medium ${toneClass}`}>
-        <Icon size={12} />
-        {title}
-      </p>
-      {points.length > 0 ? (
-        <ul className="mt-1 space-y-0.5">
-          {points.map((point, index) => (
-            <li key={index} className="flex gap-1 text-[11px] leading-5 text-slate-600">
-              <span className="text-slate-300">·</span>
-              <span>{point}</span>
-            </li>
-          ))}
-        </ul>
-      ) : (
-        <p className="mt-1 text-[11px] text-slate-400">{empty}</p>
-      )}
-    </div>
-  )
-}
-
-function ConsoleView({ result }: { result: CodeRunResult }) {
-  const hasStderr = result.stderr.trim().length > 0
-  return (
-    <div className="mt-2">
-      <p className="flex items-center gap-1.5 text-[11px] font-medium text-slate-600">
-        <Terminal size={12} className="text-slate-400" />
-        控制台输出
-        <span className="ml-1 text-slate-400">退出码 {result.exitCode}</span>
-      </p>
-      <pre className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap rounded-lg bg-slate-900 px-3 py-2 font-mono text-[11px] leading-5 text-slate-100">
-        {result.stdout.trim() || '(无标准输出)'}
-      </pre>
-      {hasStderr && (
-        <pre className="mt-1 max-h-32 overflow-auto whitespace-pre-wrap rounded-lg bg-slate-900 px-3 py-2 font-mono text-[11px] leading-5 text-rose-200">
-          {result.stderr}
-        </pre>
-      )}
-    </div>
-  )
-}
-
-function ReviewRow({ item }: { item: CodingReviewView }) {
-  return (
-    <div className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5">
-      <div className="flex items-center gap-2">
-        <span className="rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-700">
-          {item.score} / 5
-        </span>
-        <span className="ml-auto text-[11px] text-slate-400">{item.createdAt ?? ''}</span>
-      </div>
-      {item.comment && <p className="mt-1 text-[11px] leading-5 text-slate-600">{item.comment}</p>}
-    </div>
-  )
-}
-
-function RunStatusChip({ status }: { status: FreeRunStatus }) {
-  const tone: Record<FreeRunStatus, string> = {
-    SUCCESS: 'bg-brand-50 text-brand-700',
-    COMPILE_ERROR: 'bg-rose-50 text-rose-600',
-    RUNTIME_ERROR: 'bg-rose-50 text-rose-600',
-    TIME_LIMIT_EXCEEDED: 'bg-amber-50 text-amber-700',
-    SYSTEM_ERROR: 'bg-rose-50 text-rose-600',
-  }
-  return (
-    <span className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${tone[status]}`}>
-      {RUN_STATUS_LABELS[status] ?? status}
-    </span>
-  )
 }
 
 export default CodingWorkspace
